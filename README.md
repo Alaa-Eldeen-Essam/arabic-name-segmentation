@@ -1,463 +1,83 @@
-# Arabic Name Segmentation with T5
+# Arabic Name Segmentation
 
-A fine-tuned T5 model for automatically segmenting Arabic names written in Latin script (without spaces) into properly formatted names with spaces.
+Split Arabic names written in Latin letters **without spaces** into properly capitalised names, with a tiny
+character-level model that runs on any CPU in under a millisecond per name.
 
-## 📋 Overview
-
-This project trains a T5-small model to segment concatenated Arabic names into individual name components.
-
-**Example:**
 ```
-Input:  mohamedmustafamahmoud
-Output: Mohamed Mustafa Mahmoud
+mohamedalihassan        →  Mohamed Ali Hassan
+abdelrahmanmostafaradwan →  Abdelrahman Mostafa Radwan
 ```
 
-## 🎯 Use Cases
+Useful for cleaning form entries, CRM and HR databases, bank or exam records where names were typed without spaces.
 
-- Processing forms where names were entered without spaces
-- Cleaning messy name databases
-- Preprocessing for NER (Named Entity Recognition) systems
-- Data normalization pipelines
+![Demo](docs/screenshots/demo.png)
 
-## 📊 Requirements
+## Results
+
+Exact-match accuracy (the whole name must be right). The evaluation is **leak-free**: 58 names are removed from
+training entirely, so "unseen" really means names the model never saw.
+
+| Test set | Dictionary baseline | **This model** |
+|---|---|---|
+| Seen names (600) | 99.7% | **100%** |
+| Names never seen in training (600) | 0% | **97.8%** |
+| Unseen 4-part names (300) | 0% | **91.0%** |
+| Speed on CPU | – | **about 0.5 ms per name** |
+
+- *Dictionary baseline*: splits with the longest known names, like a simple rule-based tool; it fails on any new name.
+- A fine-tuned **T5-small** (60 M parameters) was also tried: 98% on seen names but only 47% on unseen names, 4% on
+  4-part names and ~50 ms per name, so it was dropped for this much smaller model.
+
+## How it works
+
+- **Model:** a 2-layer bidirectional LSTM over characters (0.56 M parameters, 2.3 MB). For each letter it predicts
+  "a new name starts here". It can only insert spaces and capitals, so it never changes the spelling.
+- **Training data:** the project's 20k name dataset (with noisy spellings such as *Mahmoooud*), plus synthetic
+  2- to 5-part names built from ~15k given names: a public-domain (CC0) name list
+  ([takiuddinahmed/muslim-names-dataset](https://huggingface.co/datasets/takiuddinahmed/muslim-names-dataset))
+  and common Egyptian spelling variants.
+- **Training time:** about 20 minutes on a laptop CPU (12 epochs, ~98k names).
+
+## Quick start
 
 ```bash
-pip install transformers torch pandas scikit-learn datasets
+pip install -r requirements.txt
+cd segmenter
+python app.py ../models/name_segmenter.pt ../arabic_name_segmentation_dataset_20k_modified.csv   # web demo on http://127.0.0.1:7860
+
+# retrain from scratch (~20 min on CPU)
+python char_tagger.py train ../arabic_name_segmentation_dataset_20k_modified.csv ../models/name_segmenter.pt ../data_ext/muslim_names_cc0.csv release
 ```
 
-**Minimum Requirements:**
-- Python 3.8+
-- 4GB RAM (CPU inference)
-- 8GB RAM (training)
-- 2GB disk space for model files
-
-## 🚀 Quick Start
-
-### 1. Prepare Your Data
-
-Create a CSV file (`names.csv`) with two columns:
-
-```csv
-input,target
-mohamedmustafamahmoud,Mohamed Mustafa Mahmoud
-ahmedhassanali,Ahmed Hassan Ali
-abdulrahmanyoussef,Abdul Rahman Youssef
-```
-
-Or use Python dictionary:
-```python
-data = {
-    'input': ['mohamedali', 'hassanomar', ...],
-    'target': ['Mohamed Ali', 'Hassan Omar', ...]
-}
-```
-
-### 2. Train the Model
-
-Run the training script:
-
-```python
-python train_segmenter.py
-```
-
-**Training Time:**
-- 1000 samples: ~20-30 minutes (CPU) / ~5-8 minutes (GPU)
-- Disk space needed: ~1.2GB
-
-**Expected Performance:**
-- Training accuracy: 90-95%
-- Validation accuracy: 85-92%
-- Works best with 500+ training examples
-
-### 3. Model Output
-
-After training completes, you'll find:
-- `./t5-name-segmenter-final/` - Final trained model
-- Training logs and checkpoints in `./t5-name-segmenter/`
-
----
-
-## 📖 Usage Guide
-
-### Loading the Trained Model
-
-```python
-from transformers import T5Tokenizer, T5ForConditionalGeneration
-
-# Load model
-tokenizer = T5Tokenizer.from_pretrained('./t5-name-segmenter-final')
-model = T5ForConditionalGeneration.from_pretrained('./t5-name-segmenter-final')
-
-print("✓ Model loaded successfully!")
-```
-
-### Basic Inference
-
-```python
-def segment_name(name):
-    """Segment a concatenated Arabic name"""
-    # Prepare input
-    input_text = f"segment arabic name: {name}"
-    inputs = tokenizer(input_text, return_tensors="pt", max_length=128, truncation=True)
-    
-    # Generate segmentation
-    outputs = model.generate(
-        **inputs,
-        max_length=128,
-        num_beams=4,
-        early_stopping=True
-    )
-    
-    # Decode result
-    result = tokenizer.decode(outputs[0], skip_special_tokens=True)
-    return result
-
-# Test it
-print(segment_name('mohamedaliahmed'))
-# Output: Mohamed Ali Ahmed
-```
-
-### Batch Inference
-
-```python
-def segment_names_batch(names, batch_size=16):
-    """Process multiple names efficiently"""
-    results = []
-    
-    for i in range(0, len(names), batch_size):
-        batch = names[i:i+batch_size]
-        inputs_text = [f"segment arabic name: {name}" for name in batch]
-        
-        inputs = tokenizer(
-            inputs_text,
-            return_tensors="pt",
-            padding=True,
-            truncation=True,
-            max_length=128
-        )
-        
-        outputs = model.generate(
-            **inputs,
-            max_length=128,
-            num_beams=4,
-            early_stopping=True
-        )
-        
-        batch_results = tokenizer.batch_decode(outputs, skip_special_tokens=True)
-        results.extend(batch_results)
-    
-    return results
-
-# Process multiple names
-names = ['mohamedali', 'hassanomar', 'khaledahmed']
-segmented = segment_names_batch(names)
-for original, result in zip(names, segmented):
-    print(f"{original} → {result}")
-```
-
-### ⚡ Performance & Inference Time
-
-**CPU Inference (Normal laptop/desktop):**
-- Single name: ~0.3-0.8 seconds
-- Batch of 10: ~2-4 seconds
-- Batch of 100: ~15-25 seconds
-
-**GPU Inference (T4/V100):**
-- Single name: ~0.05-0.1 seconds
-- Batch of 10: ~0.2-0.4 seconds
-- Batch of 100: ~2-4 seconds
-
-**Tips for Faster Inference:**
-- Use batch processing for multiple names
-- Set `num_beams=1` for greedy decoding (faster but less accurate)
-- Use GPU when available
-- Enable FP16 on GPU: `model.half()`
-
-### Optimized Fast Inference
+Use it from Python:
 
 ```python
 import torch
+from char_tagger import Tagger, segment
 
-# Enable optimizations
-model.eval()  # Set to evaluation mode
-if torch.cuda.is_available():
-    model = model.cuda()
-    model = model.half()  # FP16 for faster inference
-
-def segment_name_fast(name):
-    """Faster inference with fewer beams"""
-    input_text = f"segment arabic name: {name}"
-    inputs = tokenizer(input_text, return_tensors="pt")
-    
-    if torch.cuda.is_available():
-        inputs = {k: v.cuda() for k, v in inputs.items()}
-    
-    with torch.no_grad():  # Disable gradient calculation
-        outputs = model.generate(
-            **inputs,
-            max_length=128,
-            num_beams=1,  # Greedy decoding (faster)
-            do_sample=False
-        )
-    
-    return tokenizer.decode(outputs[0], skip_special_tokens=True)
+model = Tagger(); model.load_state_dict(torch.load("../models/name_segmenter.pt")); model.eval()
+print(segment(model, ["mohamedalihassan", "fatmaahmedsaid"]))   # ['Mohamed Ali Hassan', 'Fatma Ahmed Said']
 ```
 
----
+Reproduce the evaluation: `python char_tagger.py train <csv> eval_model.pt <cc0_csv>` (held-out names excluded),
+then `python char_tagger.py eval <csv> eval_model.pt`.
 
-## 🔄 Retraining on New Data
+## Files
 
-### Update Training Data
+| Path | What |
+|---|---|
+| `segmenter/data.py` | leak-free split by name, 4-part test set |
+| `segmenter/augment.py`, `segmenter/lexicon.py` | mixed-length and bigger-vocabulary synthetic data |
+| `segmenter/char_tagger.py` | model, training, evaluation |
+| `segmenter/baseline.py` | dictionary baseline |
+| `segmenter/app.py` | Gradio web demo |
+| `models/name_segmenter.pt` | trained model (2.3 MB) |
+| `data_ext/muslim_names_cc0.csv` | public-domain (CC0) name list used for training |
+| `Name_Sepration_Seq_to_Seq.ipynb` | the original T5 notebook (first version of the project) |
 
-```python
-# Load your new dataset
-import pandas as pd
+## Limits
 
-df = pd.read_csv('new_names.csv')
-new_data = {
-    'input': df['input'].tolist(),
-    'target': df['target'].tolist()
-}
-
-# In the training script, replace the data dictionary with new_data
-```
-
-### Fine-tune Existing Model
-
-```python
-# Load your previously trained model
-model = T5ForConditionalGeneration.from_pretrained('./t5-name-segmenter-final')
-tokenizer = T5Tokenizer.from_pretrained('./t5-name-segmenter-final')
-
-# Continue training with new data
-# Use lower learning rate for fine-tuning
-training_args = Seq2SeqTrainingArguments(
-    output_dir="./t5-name-segmenter-v2",
-    learning_rate=1e-5,  # Lower learning rate
-    num_train_epochs=10,  # Fewer epochs
-    # ... other args
-)
-```
-
-### Incremental Learning
-
-```python
-# Combine old and new data
-combined_data = {
-    'input': old_inputs + new_inputs,
-    'target': old_targets + new_targets
-}
-
-# Train on combined dataset
-# This prevents catastrophic forgetting
-```
-
----
-
-## 🔗 Integration into Larger Pipelines
-
-### Flask API Example
-
-```python
-from flask import Flask, request, jsonify
-from transformers import T5Tokenizer, T5ForConditionalGeneration
-
-app = Flask(__name__)
-
-# Load model once at startup
-tokenizer = T5Tokenizer.from_pretrained('./t5-name-segmenter-final')
-model = T5ForConditionalGeneration.from_pretrained('./t5-name-segmenter-final')
-model.eval()
-
-@app.route('/segment', methods=['POST'])
-def segment_endpoint():
-    data = request.json
-    name = data.get('name', '')
-    
-    if not name:
-        return jsonify({'error': 'No name provided'}), 400
-    
-    # Segment name
-    input_text = f"segment arabic name: {name}"
-    inputs = tokenizer(input_text, return_tensors="pt")
-    outputs = model.generate(**inputs, max_length=128, num_beams=4)
-    result = tokenizer.decode(outputs[0], skip_special_tokens=True)
-    
-    return jsonify({'original': name, 'segmented': result})
-
-if __name__ == '__main__':
-    app.run(host='0.0.0.0', port=5000)
-```
-
-**Test the API:**
-```bash
-curl -X POST http://localhost:5000/segment \
-  -H "Content-Type: application/json" \
-  -d '{"name": "mohamedaliahmed"}'
-```
-
-### Pandas DataFrame Processing
-
-```python
-import pandas as pd
-
-# Load data
-df = pd.read_csv('unsegmented_names.csv')
-
-# Apply segmentation
-df['segmented_name'] = df['unsegmented_name'].apply(
-    lambda x: segment_name(x) if pd.notna(x) else None
-)
-
-# Save results
-df.to_csv('segmented_names.csv', index=False)
-```
-
-### Apache Spark Integration (Big Data)
-
-```python
-from pyspark.sql import SparkSession
-from pyspark.sql.functions import udf
-from pyspark.sql.types import StringType
-
-spark = SparkSession.builder.appName("NameSegmentation").getOrCreate()
-
-# Broadcast model to all workers
-broadcast_model = spark.sparkContext.broadcast(model)
-broadcast_tokenizer = spark.sparkContext.broadcast(tokenizer)
-
-# Create UDF
-@udf(returnType=StringType())
-def segment_name_udf(name):
-    if not name:
-        return None
-    model = broadcast_model.value
-    tokenizer = broadcast_tokenizer.value
-    # ... segmentation logic
-    return result
-
-# Process large dataset
-df = spark.read.csv('large_names.csv', header=True)
-df = df.withColumn('segmented', segment_name_udf('unsegmented_name'))
-df.write.csv('output_segmented.csv')
-```
-
-### Streaming Pipeline Example
-
-```python
-import time
-from queue import Queue
-from threading import Thread
-
-# Create processing queue
-input_queue = Queue()
-output_queue = Queue()
-
-def process_worker():
-    """Background worker for continuous processing"""
-    while True:
-        name = input_queue.get()
-        if name is None:  # Poison pill to stop
-            break
-        
-        result = segment_name(name)
-        output_queue.put((name, result))
-        input_queue.task_done()
-
-# Start worker
-worker = Thread(target=process_worker, daemon=True)
-worker.start()
-
-# Add names to queue
-for name in ['mohamedali', 'hassanomar', 'khaledahmed']:
-    input_queue.put(name)
-
-# Get results
-while not output_queue.empty():
-    original, segmented = output_queue.get()
-    print(f"{original} → {segmented}")
-```
-
----
-
-## 🐛 Troubleshooting
-
-### Common Issues
-
-**1. Out of Memory during training**
-```python
-# Reduce batch size
-per_device_train_batch_size=4  # Instead of 8
-
-# Enable gradient checkpointing
-model.gradient_checkpointing_enable()
-```
-
-**2. Slow inference**
-```python
-# Use greedy decoding instead of beam search
-outputs = model.generate(**inputs, num_beams=1)
-
-# Or use batch processing
-results = segment_names_batch(names, batch_size=32)
-```
-
-**3. Poor accuracy**
-- Ensure training data quality (correct segmentations)
-- Add more training examples (aim for 1000+)
-- Increase training epochs
-- Check for consistent name formatting
-
----
-
-## 📈 Model Evaluation
-
-### Calculate Accuracy
-
-```python
-def evaluate_model(test_inputs, test_targets):
-    """Evaluate model on test set"""
-    correct = 0
-    total = len(test_inputs)
-    
-    for inp, target in zip(test_inputs, test_targets):
-        predicted = segment_name(inp)
-        if predicted.strip().lower() == target.strip().lower():
-            correct += 1
-    
-    accuracy = correct / total
-    print(f"Accuracy: {accuracy*100:.2f}% ({correct}/{total})")
-    return accuracy
-
-# Test on validation set
-accuracy = evaluate_model(val_inputs, val_targets)
-```
-
----
-
-## 📝 License
-
-MIT License - Feel free to use and modify for your projects.
-
-## 🤝 Contributing
-
-Contributions welcome! Please ensure your training data respects privacy and data protection regulations.
-
-## ⚠️ Important Notes
-
-- **Privacy**: Ensure you have rights to use the name data
-- **Bias**: Model performance depends on training data diversity
-- **Language**: Optimized for Arabic names in Latin script
-- **Adaptation**: Can be retrained for other languages/scripts
-
----
-
-## 📞 Support
-
-For issues or questions:
-1. Check the troubleshooting section
-2. Review the training logs for errors
-3. Ensure all dependencies are installed correctly
-
-**Model Version:** 1.0  
-**Last Updated:** October 2025
+- Names must be Latin letters a–z; digits and symbols are removed in the demo.
+- Rare names that look like two shorter names (e.g. *Faisal* vs. *Fai Sal*) can still be split wrongly when the
+  name is not in the vocabulary.
+- Prototype: tested on synthetic and dataset names, not on a real customer database.
